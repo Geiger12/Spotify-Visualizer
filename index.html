@@ -41,7 +41,7 @@
   .btn.ghost{background:transparent;color:var(--fg);border:1px solid #2b2b36}
   .err{color:#fca5a5;font-size:13px;min-height:18px}
   .menu{position:fixed;bottom:78px;left:50%;transform:translateX(-50%);z-index:4;display:none;grid-template-columns:repeat(2,minmax(150px,1fr));gap:6px;background:var(--panel);backdrop-filter:blur(14px);padding:10px;border-radius:14px;border:1px solid rgba(255,255,255,.1);max-width:94vw}
-  .menu.open{display:grid}
+  .menu.open{display:grid;max-height:68vh;overflow:auto}
   .menu .item{display:flex;align-items:center;gap:8px;text-align:left;background:transparent;color:var(--fg);border:1px solid transparent;padding:8px 10px;border-radius:9px;font:inherit;cursor:pointer}
   .menu .item:hover{background:rgba(255,255,255,.08)}
   .menu .item.on{border-color:var(--accent)}
@@ -355,6 +355,13 @@ function frame(now){
   let sum=0;
   for(let i=0;i<N;i++){ const k = bands[i]>smooth[i]?.55:.14; smooth[i]+= (bands[i]-smooth[i])*k; sum+=smooth[i]; }
   level = sum/N;
+  // frequency zones: bass ~20-150 Hz (bands 1-7), mids (8-24), highs (25+)
+  let bs=0; for(let i=1;i<=7;i++) bs+=smooth[i]; bass=bs/7;
+  let md=0; for(let i=8;i<=24;i++) md+=smooth[i]; mids=md/17;
+  let hg=0; for(let i=25;i<N;i++) hg+=smooth[i]; highs=hg/(N-25);
+  kick=Math.max(kick*0.9,bass);
+  if(bass-bassPrev>0.05 && bass>0.28 && now-lastHit>130){ hits.push({t:now,s:Math.min(1,bass*1.2)}); lastHit=now; if(hits.length>6) hits.shift(); }
+  bassPrev=bass;
   rot += dt*0.00006*(1+level*3);
   if(THEMES[themeIdx].rainbow){ const hh=(now/45)%360; palette=[0,1,2].map(i=>`hsl(${(hh+i*120)%360} 90% 60%)`); }
   if(autoCycle && now-lastSwitch>30000) setStyle(style+1);
@@ -456,6 +463,8 @@ function drawWaves(pos){
 }
 
 const parts = []; let stars = null;
+let bass=0, mids=0, highs=0, kick=0, bassPrev=0, lastHit=0; const hits=[];
+const peaks = new Float32Array(64); const hist = []; let lastHist = 0;
 function drawParticles(pos){
   const cx=W/2, cy=H/2;
   const spawn = Math.floor(level*10 + pulse*18);
@@ -555,10 +564,87 @@ function drawLissa(pos){
   });
   g.shadowBlur=0;
 }
+/* ---- bass-focused visuals ---- */
+function drawRipple(pos){
+  const now=performance.now();
+  const cols=44, rows=24, cw=W/cols, rh=H*.84/rows, y0=H*.04, cell=Math.min(cw,rh);
+  const cx=W/2, cy=y0+H*.42;
+  for(let r=0;r<rows;r++) for(let c=0;c<cols;c++){
+    const px=c*cw+cw/2, py=y0+r*rh+rh/2;
+    const dx=(px-cx)/(W/2), dy=(py-cy)/(H*.42);
+    const d=Math.min(1.4,Math.hypot(dx,dy));
+    let wave=0;
+    for(const h of hits){ const age=(now-h.t)/1000, x=(d-age*1.25)*6; wave+=Math.exp(-x*x)*h.s*Math.exp(-age*1.4); }
+    const core=Math.exp(-d*d*4.5);
+    const v=smooth[1+Math.min(N-2,Math.floor(d/1.4*N*.75))];
+    const push=(wave*.9+core*kick*.45)*cell, ang=Math.atan2(dy,dx);
+    const rad=1+v*cell*.5+core*kick*cell*.75+wave*cell*.7;
+    g.fillStyle=withA(palette[Math.floor(Math.min(.999,d/1.4)*3)], Math.min(1,.25+v*.6+core*kick*.5+wave*.6));
+    g.beginPath(); g.arc(px+Math.cos(ang)*push, py+Math.sin(ang)*push, rad, 0, 7); g.fill();
+  }
+}
+function drawSubRings(pos){
+  const now=performance.now(), cx=W/2, cy=H/2, M=Math.min(W,H), rings=16;
+  for(let k=0;k<rings;k++){
+    const kn=k/rings, b=1+Math.min(N-2,Math.floor(Math.pow(kn,1.3)*N*.7)), v=smooth[b];
+    let w=0; for(const h of hits){ const age=(now-h.t)/1000, x=(kn-age*1.3)*6; w+=Math.exp(-x*x)*h.s*Math.exp(-age*1.3); }
+    const low=k<4?kick:0;
+    const rr=M*(.07+kn*.43)*(1+v*.14+w*.12+low*.22);
+    const cnt=10+k*5, spin=rot*Math.PI*2*(k%2?1:-1)*(1+k*.15)*.8;
+    for(let j=0;j<cnt;j++){
+      const a=spin+j/cnt*Math.PI*2;
+      g.fillStyle=withA(palette[k%3],.3+.6*Math.min(1,v+w*.8+low));
+      g.beginPath(); g.arc(cx+Math.cos(a)*rr, cy+Math.sin(a)*rr, 1.4+v*7+w*5+low*7, 0, 7); g.fill();
+    }
+  }
+  const cr=M*(.03+.09*kick+.02*pulse);
+  const gr=g.createRadialGradient(cx,cy,0,cx,cy,cr*2.2); gr.addColorStop(0,withA(palette[0],.9)); gr.addColorStop(1,withA(palette[1],0));
+  g.fillStyle=gr; g.beginPath(); g.arc(cx,cy,cr*2.2,0,7); g.fill();
+}
+function drawMatrix(pos){
+  const cols=48, half=14, cw=W*.9/cols, x0=W*.05, cy=H*.5, rh=H*.86/(half*2), rd=Math.min(cw,rh)*.42;
+  for(let c=0;c<cols;c++){
+    const bi=1+Math.min(N-2,Math.floor(Math.pow(c/cols,1.5)*N*.75));
+    const gain=1+Math.max(0,(12-c))/12*.45;   // extra gain on the low-end columns
+    const v=Math.min(1,smooth[bi]*gain);
+    peaks[c]=Math.max(peaks[c]-.012,v);
+    const lit=Math.round(v*half), pk=Math.round(peaks[c]*half), x=x0+c*cw+cw/2;
+    for(let s=-1;s<=1;s+=2) for(let i=0;i<half;i++){
+      const on=i<lit, isPk=(i===pk-1&&pk>0);
+      const col=palette[Math.min(2,Math.floor(i/half*3))];
+      g.fillStyle=withA(col, on?.9:isPk?.95:.07);
+      g.beginPath(); g.arc(x, cy+s*(i+.5)*rh, rd*(on||isPk?1:.55)*(c<10?1.15:1), 0, 7); g.fill();
+    }
+  }
+}
+function drawWaterfall(pos){
+  const now=performance.now(), cols=48, R=26;
+  if(now-lastHist>70){
+    const row=new Float32Array(cols);
+    for(let c=0;c<cols;c++) row[c]=Math.min(1,smooth[1+Math.min(N-2,Math.floor(Math.pow(c/cols,1.5)*N*.75))]*(1+Math.max(0,(10-c))/10*.4));
+    hist.unshift(row); if(hist.length>R) hist.pop(); lastHist=now;
+  }
+  const cx=W/2;
+  for(let r=hist.length-1;r>=0;r--){
+    const t=r/R, y=H*.84-t*H*.56, sc=1-t*.55, span=W*.92*sc, row=hist[r];
+    g.beginPath();
+    for(let c=0;c<cols;c++){
+      const x=cx+(c/(cols-1)-.5)*span, yy=y-row[c]*H*.22*sc;
+      c?g.lineTo(x,yy):g.moveTo(x,yy);
+    }
+    g.strokeStyle=withA(palette[r%3],(1-t*.8)*.35); g.lineWidth=1; g.stroke();
+    for(let c=0;c<cols;c++){
+      const x=cx+(c/(cols-1)-.5)*span, v=row[c], yy=y-v*H*.22*sc;
+      g.fillStyle=withA(palette[Math.floor(c/cols*3)%3],(1-t*.8)*(.3+.7*v));
+      g.beginPath(); g.arc(x,yy,(1.4+v*5.5)*sc,0,7); g.fill();
+    }
+  }
+}
 const STYLES = [
   {n:'Radial',fn:drawRadial},{n:'Bars',fn:drawBars},{n:'Waves',fn:drawWaves},{n:'Particles',fn:drawParticles},
   {n:'Tunnel',fn:drawTunnel},{n:'Spiral',fn:drawSpiral},{n:'Kaleidoscope',fn:drawKaleido},
-  {n:'Starfield',fn:drawStars},{n:'Dot grid',fn:drawGrid},{n:'Lissajous',fn:drawLissa}
+  {n:'Starfield',fn:drawStars},{n:'Dot grid',fn:drawGrid},{n:'Lissajous',fn:drawLissa},
+  {n:'Bass ripple',fn:drawRipple},{n:'Sub rings',fn:drawSubRings},{n:'Bass matrix',fn:drawMatrix},{n:'Waterfall',fn:drawWaterfall}
 ];
 
 /* ---------------------------------------------------------------- UI */
@@ -603,7 +689,7 @@ function openMenu(kind){
   list.forEach((it,i)=>{
     const b=document.createElement('button');
     b.className='item'+((kind==='style'?style:themeIdx)===i?' on':'');
-    b.innerHTML=(kind==='theme'?swatch(it):'')+'<span>'+(kind==='style'?((i+1)%10)+'  ':'')+it.n+'</span>';
+    b.innerHTML=(kind==='theme'?swatch(it):'')+'<span>'+(kind==='style'?(i<10?((i+1)%10)+'  ':''):'')+it.n+'</span>';
     b.onclick=()=>{ kind==='style'?setStyle(i):setTheme(i); closeMenu(); };
     menu.appendChild(b);
   });
