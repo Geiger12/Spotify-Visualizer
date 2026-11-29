@@ -426,7 +426,7 @@ function frame(now){
 
   // background
   g.globalCompositeOperation='source-over';
-  g.fillStyle = 'rgba(7,7,10,'+(style===2?.28:.2)+')'; g.fillRect(0,0,W,H);
+  g.fillStyle = 'rgba(7,7,10,'+(STYLES[style].fade || (style===2?.28:.2))+')'; g.fillRect(0,0,W,H);
   const bg = g.createRadialGradient(W/2,H/2,0,W/2,H/2,Math.max(W,H)*.7);
   bg.addColorStop(0, withA(palette[0], .10+.22*pulse)); bg.addColorStop(1,'rgba(7,7,10,0)');
   g.fillStyle=bg; g.fillRect(0,0,W,H);
@@ -763,11 +763,69 @@ function drawLongTerrain(pos){
     }
   }
 }
+function drawBeatStrip(rows,f,now){
+  const R=LH.R, spanS=SPANS[LH.spanIdx], cx=W/2;
+  const sx0=W*.04, sx1=W*.96, colW=(sx1-sx0)/R, sy=H*.2, sh=H*.14;
+  g.fillStyle=withA(palette[2],.25); g.fillRect(sx0,sy,sx1-sx0,1);
+  for(let i=0;i<rows.length;i++){
+    const val=i===0?LH.bassAcc:LH.bass[i-1], hit=i===0?LH.hitAcc:LH.hit[i-1];
+    const x=sx1-(i+f)*colW, h=2+val*sh;
+    if(x<sx0) continue;
+    g.fillStyle=withA(hit?palette[1]:palette[0], hit?.95:.5);
+    g.fillRect(x,sy-h,Math.max(1.5,colW*.8),h);
+  }
+  g.font='12px system-ui,sans-serif'; g.textBaseline='top'; g.fillStyle='rgba(210,214,224,.55)';
+  g.textAlign='left'; g.fillText('−'+spanS+'s',sx0,sy+6);
+  g.textAlign='right'; g.fillText('now',sx1,sy+6);
+  const bpm=estBpm(now);
+  if(bpm){ g.textAlign='center'; g.fillStyle='rgba(255,255,255,.75)'; g.fillText('≈ '+bpm+' BPM (estimated from bass hits)',cx,sy+6); }
+}
+/* Silk: the same long history as Beat terrain, drawn as one continuous cloth.
+   Smooth curves, opaque surface (nearer folds cover farther ones), shading that deepens with depth,
+   a faint breeze on top. Heights come straight from the audio, so the shape stays accurate. */
+function drawSilk(pos){
+  const now=performance.now(), cols=LH.cols, R=LH.R, slice=SPANS[LH.spanIdx]*1000/R;
+  const f=Math.min(1,(now-LH.last)/slice);
+  const raw=[LH.acc].concat(LH.rows), n=raw.length, cx=W/2;
+  drawBeatStrip(raw,f,now);
+  const frontY=H*.8, depthH=H*.46, floorY=frontY+28;
+  const pts=new Array(cols);
+  for(let i=n-1;i>=0;i--){
+    const t=Math.min(1,(i+f)/R), y=frontY-Math.pow(t,.6)*depthH, sc=1-t*.5, span=W*.94*sc;
+    const a=raw[Math.max(0,i-1)], b=raw[i], d=raw[Math.min(n-1,i+1)];
+    const tv=k=>.2*a[k]+.6*b[k]+.2*d[k];
+    const hit=i===0?LH.hitAcc:LH.hit[i-1], fade=1-t*.7;
+    let minY=1e9;
+    for(let c=0;c<cols;c++){
+      const v=.5*tv(c)+.25*tv(Math.max(0,c-1))+.25*tv(Math.min(cols-1,c+1));
+      const x=cx+(c/(cols-1)-.5)*span + Math.sin(now/1700+t*4+c*.13)*W*.01*(.3+t);
+      const yy=y - v*H*.15*sc + Math.sin(now/950+c*.22+t*7)*(1.5+level*5)*sc;
+      pts[c]={x,y:yy}; if(yy<minY) minY=yy;
+    }
+    const trace=()=>{
+      g.moveTo(pts[0].x,pts[0].y);
+      for(let c=1;c<cols-1;c++) g.quadraticCurveTo(pts[c].x,pts[c].y,(pts[c].x+pts[c+1].x)/2,(pts[c].y+pts[c+1].y)/2);
+      g.lineTo(pts[cols-1].x,pts[cols-1].y);
+    };
+    g.globalCompositeOperation='source-over';
+    g.beginPath(); trace(); g.lineTo(pts[cols-1].x,floorY); g.lineTo(pts[0].x,floorY); g.closePath();
+    const hg=g.createLinearGradient(pts[0].x,0,pts[cols-1].x,0);
+    hg.addColorStop(0,withA(palette[0],1)); hg.addColorStop(.5,withA(palette[1],1)); hg.addColorStop(1,withA(palette[2],1));
+    g.fillStyle=hg; g.fill();
+    const vg=g.createLinearGradient(0,minY,0,floorY);
+    vg.addColorStop(0,'rgba(7,7,10,'+Math.min(.9,.1+t*.55)+')'); vg.addColorStop(.35,'rgba(7,7,10,'+Math.min(.95,.55+t*.3)+')'); vg.addColorStop(1,'rgba(7,7,10,.97)');
+    g.fillStyle=vg; g.fill();
+    g.globalCompositeOperation='lighter';
+    g.beginPath(); trace();
+    g.strokeStyle=withA(hit?palette[1]:palette[i%3], (hit?.95:.5)*fade);
+    g.lineWidth=hit?2.2:1.1; g.stroke();
+  }
+}
 const STYLES = [
   {n:'Radial',fn:drawRadial},{n:'Bars',fn:drawBars},{n:'Waves',fn:drawWaves},{n:'Particles',fn:drawParticles},
   {n:'Tunnel',fn:drawTunnel},{n:'Spiral',fn:drawSpiral},{n:'Kaleidoscope',fn:drawKaleido},
   {n:'Starfield',fn:drawStars},{n:'Dot grid',fn:drawGrid},{n:'Lissajous',fn:drawLissa},
-  {n:'Bass ripple',fn:drawRipple},{n:'Sub rings',fn:drawSubRings},{n:'Bass matrix',fn:drawMatrix},{n:'Waterfall',fn:drawWaterfall},{n:'Beat terrain',fn:drawLongTerrain,span:true}
+  {n:'Bass ripple',fn:drawRipple},{n:'Sub rings',fn:drawSubRings},{n:'Bass matrix',fn:drawMatrix},{n:'Waterfall',fn:drawWaterfall},{n:'Beat terrain',fn:drawLongTerrain,span:true},{n:'Silk',fn:drawSilk,span:true,fade:.6}
 ];
 
 /* ---------------------------------------------------------------- UI */
