@@ -798,7 +798,7 @@ function drawSilk(pos){
     let minY=1e9;
     for(let c=0;c<cols;c++){
       const v=.5*tv(c)+.25*tv(Math.max(0,c-1))+.25*tv(Math.min(cols-1,c+1));
-      const x=cx+(c/(cols-1)-.5)*span + Math.sin(now/1700+t*4+c*.13)*W*.01*(.3+t);
+      const x=cx+(c/(cols-1)-.5)*span + Math.sin(now/1700+t*4+c*.13)*W*.006*(.3+t);
       const yy=y - v*H*.15*sc + Math.sin(now/950+c*.22+t*7)*(1.5+level*5)*sc;
       pts[c]={x,y:yy}; if(yy<minY) minY=yy;
     }
@@ -817,15 +817,102 @@ function drawSilk(pos){
     g.fillStyle=vg; g.fill();
     g.globalCompositeOperation='lighter';
     g.beginPath(); trace();
-    g.strokeStyle=withA(hit?palette[1]:palette[i%3], (hit?.95:.5)*fade);
-    g.lineWidth=hit?2.2:1.1; g.stroke();
+    g.strokeStyle=withA(hit?palette[1]:palette[(i>>2)%3], hit?.7*fade+.1:.09*fade);   // fold edges stay faint; only beat folds glow
+    g.lineWidth=hit?1.8:.8; g.stroke();
   }
+}
+/* ---- Studio: DAW-style arrange view. Playhead sweeps left to right, one lane per frequency range ---- */
+const LANES = [
+  {n:'KICK / SUB', a:2,  b:3,  g:1.1},
+  {n:'BASS',       a:4,  b:6,  g:1.1},
+  {n:'LOW MIDS',   a:7,  b:11, g:1.05},
+  {n:'MIDS',       a:12, b:19, g:1.1},
+  {n:'HIGH MIDS',  a:20, b:29, g:1.25},
+  {n:'PRESENCE',   a:30, b:42, g:1.4},
+  {n:'HATS / AIR', a:43, b:63, g:1.6},
+  {n:'MASTER',     master:true}
+];
+const SD = { slots:480, cur:-1, t0:0, data:LANES.map(()=>new Float32Array(480)), hit:new Uint8Array(480),
+             peak:new Float32Array(LANES.length), vals:new Float32Array(LANES.length) };
+function clearStudio(){ SD.data.forEach(a=>a.fill(0)); SD.hit.fill(0); SD.peak.fill(0); SD.cur=-1; SD.t0=performance.now(); }
+const mmss = s => { const m=Math.floor(s/60), r=s-m*60; return (m<10?'0':'')+m+':'+(r<10?'0':'')+r.toFixed(1); };
+function drawStudio(pos){
+  const now=performance.now(), spanMs=SPANS[LH.spanIdx]*1000, slots=SD.slots, nL=LANES.length;
+  if(!SD.t0) SD.t0=now;
+  const elapsed=(now-SD.t0)%spanMs, phase=elapsed/spanMs, slot=Math.min(slots-1,Math.floor(phase*slots));
+  // lane levels (peak-weighted mean of each frequency range)
+  for(let l=0;l<nL;l++){
+    const L=LANES[l]; let v;
+    if(L.master) v=Math.min(1,level*2.1);
+    else { let mx=0,sm=0; for(let i=L.a;i<=L.b;i++){ const s=smooth[i]; if(s>mx) mx=s; sm+=s; } v=Math.min(1,(.6*mx+.4*sm/(L.b-L.a+1))*L.g); }
+    SD.vals[l]=v;
+  }
+  if(slot!==SD.cur){            // new time slot: wipe it (and any we skipped) so the playhead "records" over the old take
+    let s = SD.cur<0 ? slot : (SD.cur+1)%slots;
+    for(let k=0;k<slots;k++){ for(let l=0;l<nL;l++) SD.data[l][s]=0; SD.hit[s]=0; if(s===slot) break; s=(s+1)%slots; }
+    SD.cur=slot;
+  }
+  for(let l=0;l<nL;l++){ if(SD.vals[l]>SD.data[l][slot]) SD.data[l][slot]=SD.vals[l]; SD.peak[l]=Math.max(SD.peak[l]-.006,SD.vals[l]); }
+  if(now-lastHit<100) SD.hit[slot]=1;
+
+  g.globalCompositeOperation='source-over';
+  g.fillStyle='#101217'; g.fillRect(0,0,W,H);
+  const Lw=Math.min(172,W*.17), px0=Lw+14, px1=W-20, pw=px1-px0, colW=pw/slots;
+  const rulerY=H*.095, rulerH=26, top=rulerY+rulerH+4, bot=H*.835, laneH=(bot-top)/nL, gap=3;
+  const mono='12px ui-monospace,Menlo,Consolas,monospace';
+  // ruler + transport counter
+  g.fillStyle='#181b22'; g.fillRect(px0,rulerY,pw,rulerH); g.fillRect(10,rulerY,Lw,rulerH);
+  g.textBaseline='middle'; g.textAlign='left'; g.font=mono;
+  g.fillStyle='#ef4444'; g.beginPath(); g.arc(22,rulerY+rulerH/2,4,0,7); g.fill();
+  g.fillStyle='#e5e7eb'; g.fillText(mmss(elapsed/1000)+' / '+mmss(spanMs/1000).slice(0,5),34,rulerY+rulerH/2+1);
+  const majors=15;
+  for(let k=0;k<=majors;k++){
+    const x=px0+k/majors*pw;
+    g.fillStyle='rgba(255,255,255,.35)'; g.fillRect(x,rulerY+rulerH-8,1,8);
+    if(k<majors){ g.fillStyle='rgba(210,214,224,.6)'; g.font='10px ui-monospace,Menlo,Consolas,monospace'; g.fillText(mmss(k/majors*spanMs/1000).slice(0,5),x+3,rulerY+9); }
+    for(let m=1;m<4&&k<majors;m++){ g.fillStyle='rgba(255,255,255,.15)'; g.fillRect(x+m/4*pw/majors,rulerY+rulerH-4,1,4); }
+  }
+  // lanes
+  for(let l=0;l<nL;l++){
+    const L=LANES[l], y=top+l*laneH, h=laneH-gap, cy=y+h/2, amp=h*.46;
+    g.fillStyle=l%2?'#13161c':'#111318'; g.fillRect(px0,y,pw,h);
+    g.fillStyle='#1a1d25'; g.fillRect(10,y,Lw,h);
+    // dB reference lines: 0, -12, -24 (relative to the auto-gain window)
+    for(const rv of [1,.78,.56]){ g.fillStyle='rgba(255,255,255,'+(rv===1?.07:.04)+')'; g.fillRect(px0,cy-rv*amp,pw,1); g.fillRect(px0,cy+rv*amp,pw,1); }
+    g.fillStyle='rgba(255,255,255,.1)'; g.fillRect(px0,cy,pw,1);
+    // waveform: bright where the playhead has already been, dim for the previous pass
+    const col = L.master ? 'rgb(226,230,240)' : palette[l%3];
+    for(let pass=0;pass<2;pass++){
+      g.fillStyle=withA(col, pass? (L.master?.85:.9) : .28);
+      const from=pass?0:slot+1, to=pass?slot:slots-1, d=SD.data[l];
+      for(let i=from;i<=to;i++){ const v=d[i]; if(v<=0) continue; const hh=Math.max(.6,v*amp); g.fillRect(px0+i*colW,cy-hh,colW+.6,hh*2); }
+    }
+    // header: name, meter with peak hold, dB readout
+    const v=SD.vals[l], pk=SD.peak[l], mx0=18, mw=Lw-84;
+    g.font='600 11px system-ui,sans-serif'; g.fillStyle='#cbd0da'; g.textAlign='left'; g.fillText(L.n,mx0,y+h*.32);
+    g.fillStyle=L.master?'rgb(226,230,240)':palette[l%3]; g.fillRect(10,y,3,h);
+    g.fillStyle='#0b0d11'; g.fillRect(mx0,y+h*.58,mw,6);
+    g.fillStyle=withA(col,.95); g.fillRect(mx0,y+h*.58,mw*v,6);
+    g.fillStyle='#fff'; g.fillRect(mx0+mw*pk-1,y+h*.58-1,2,8);
+    g.font='11px ui-monospace,Menlo,Consolas,monospace'; g.textAlign='right'; g.fillStyle=pk>.97?'#f87171':'#9aa1ad';
+    g.fillText(v>.01?((v-1)*54).toFixed(1):'-inf',10+Lw-8,y+h*.62);
+  }
+  // beat grid and kick markers across all lanes
+  for(let k=0;k<=majors;k++){ g.fillStyle='rgba(255,255,255,.05)'; g.fillRect(px0+k/majors*pw,top,1,bot-top); }
+  for(let i=0;i<slots;i++){ if(SD.hit[i]){ g.fillStyle=withA(palette[1], i<=slot?.2:.07); g.fillRect(px0+i*colW-.5,top,Math.max(1.5,colW),bot-top); } }
+  // playhead
+  const hx=px0+phase*pw;
+  g.fillStyle='rgba(255,255,255,.95)'; g.fillRect(hx-.5,rulerY,1.5,bot-rulerY);
+  g.beginPath(); g.moveTo(hx-6,rulerY); g.lineTo(hx+6,rulerY); g.lineTo(hx,rulerY+9); g.closePath(); g.fill();
+  const bpm=estBpm(now);
+  g.font=mono; g.textAlign='right'; g.fillStyle='rgba(210,214,224,.7)';
+  g.fillText((bpm?'≈ '+bpm+' BPM  ·  ':'')+'dB relative to auto-gain',px1,bot+16);
 }
 const STYLES = [
   {n:'Radial',fn:drawRadial},{n:'Bars',fn:drawBars},{n:'Waves',fn:drawWaves},{n:'Particles',fn:drawParticles},
   {n:'Tunnel',fn:drawTunnel},{n:'Spiral',fn:drawSpiral},{n:'Kaleidoscope',fn:drawKaleido},
   {n:'Starfield',fn:drawStars},{n:'Dot grid',fn:drawGrid},{n:'Lissajous',fn:drawLissa},
-  {n:'Bass ripple',fn:drawRipple},{n:'Sub rings',fn:drawSubRings},{n:'Bass matrix',fn:drawMatrix},{n:'Waterfall',fn:drawWaterfall},{n:'Beat terrain',fn:drawLongTerrain,span:true},{n:'Silk',fn:drawSilk,span:true,fade:.6}
+  {n:'Bass ripple',fn:drawRipple},{n:'Sub rings',fn:drawSubRings},{n:'Bass matrix',fn:drawMatrix},{n:'Waterfall',fn:drawWaterfall},{n:'Beat terrain',fn:drawLongTerrain,span:true},{n:'Silk',fn:drawSilk,span:true,fade:.6},{n:'Studio',fn:drawStudio,span:true,fade:1,onEnter:clearStudio}
 ];
 
 /* ---------------------------------------------------------------- UI */
@@ -851,6 +938,7 @@ function setStyle(i){
   style=((i%STYLES.length)+STYLES.length)%STYLES.length;
   $('styleBtn').textContent='Visual: '+STYLES[style].n;
   $('spanBtn').style.display = STYLES[style].span ? '' : 'none';
+  if(STYLES[style].onEnter) STYLES[style].onEnter();
   g.fillStyle='#07070a'; g.fillRect(0,0,W,H); parts.length=0; stars=null;
   LS.set('sv_style',String(style)); lastSwitch=performance.now();
 }
@@ -878,7 +966,7 @@ function openMenu(kind){
 }
 $('styleBtn').onclick=()=>openMenu('style'); $('themeBtn').onclick=()=>openMenu('theme');
 function setSpanLabel(){ $('spanBtn').textContent='Span: '+(SPANS[LH.spanIdx]>=60?(SPANS[LH.spanIdx]/60)+' min':SPANS[LH.spanIdx]+'s'); }
-$('spanBtn').onclick=()=>{ LH.spanIdx=(LH.spanIdx+1)%SPANS.length; clearLong(); setSpanLabel(); LS.set('sv_span',String(LH.spanIdx)); };
+$('spanBtn').onclick=()=>{ LH.spanIdx=(LH.spanIdx+1)%SPANS.length; clearLong(); clearStudio(); setSpanLabel(); LS.set('sv_span',String(LH.spanIdx)); };
 $('auto').onclick=()=>{ autoCycle=!autoCycle; $('auto').classList.toggle('on',autoCycle); lastSwitch=performance.now(); };
 addEventListener('click',e=>{ if(!e.target.closest('#menu,#styleBtn,#themeBtn')) closeMenu(); });
 addEventListener('keydown',e=>{
