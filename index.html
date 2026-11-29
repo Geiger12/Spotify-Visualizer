@@ -101,6 +101,7 @@
     <button class="pill" id="styleBtn">Visual: Radial</button>
     <button class="pill" id="themeBtn">Colors: Album art</button>
     <button class="pill" id="spanBtn" style="display:none" title="How much time the Beat terrain shows">Span: 30s</button>
+    <button class="pill on" id="glowBtn" title="Louder sound = brighter colors, peaks glow white-hot">Glow</button>
     <button class="pill" id="auto" title="Switch visual every 30 seconds">Auto</button>
   </div>
   <div class="menu" id="menu"></div>
@@ -442,9 +443,34 @@ function withA(col,a){
   if(col.startsWith('rgb(')) return col.replace('rgb(','rgba(').replace(')',','+a+')');
   return col.replace(/\)$/,' / '+a+')');
 }
-function grad(x0,y0,x1,y1,a){
-  const gr=g.createLinearGradient(x0,y0,x1,y1);
-  gr.addColorStop(0,withA(palette[0],a)); gr.addColorStop(.5,withA(palette[1],a)); gr.addColorStop(1,withA(palette[2],a));
+/* Level glow: quiet = deeper color, loud = full color, peaks push toward white-hot. */
+let GLOW = true;
+const rgbCache = new Map();
+function rgbOf(c){
+  let r=rgbCache.get(c); if(r) return r;
+  let m=c.match(/^rgba?\((\d+),\s*(\d+),\s*(\d+)/);
+  if(m) r=[+m[1],+m[2],+m[3]];
+  else{
+    m=c.match(/^hsl\(([\d.]+)\s+([\d.]+)%\s+([\d.]+)%/);
+    if(m){
+      const h=+m[1]/360, s=+m[2]/100, l=+m[3]/100, q=l<.5?l*(1+s):l+s-l*s, p=2*l-q;
+      const f=t=>{ t=(t+1)%1; return t<1/6?p+(q-p)*6*t : t<.5?q : t<2/3?p+(q-p)*(2/3-t)*6 : p; };
+      r=[Math.round(f(h+1/3)*255),Math.round(f(h)*255),Math.round(f(h-1/3)*255)];
+    } else r=[255,255,255];
+  }
+  if(rgbCache.size>400) rgbCache.clear();
+  rgbCache.set(c,r); return r;
+}
+function lit(c,v,a){
+  if(!GLOW) return withA(c,a);
+  const rgb=rgbOf(c), t=v<0?0:v>1?1:v;
+  const k=.5+.5*Math.min(1,t*1.1), w=Math.max(0,(t-.86)/.14)*.55;   // white only at true peaks, so the theme colors stay visible
+  const ch=i=>Math.round(Math.min(255,rgb[i]*k*(1-w)+255*w));
+  return 'rgba('+ch(0)+','+ch(1)+','+ch(2)+','+a+')';
+}
+function grad(x0,y0,x1,y1,a,v){
+  const gr=g.createLinearGradient(x0,y0,x1,y1), pc=v===undefined ? (c=>withA(c,a)) : (c=>lit(c,v,a));
+  gr.addColorStop(0,pc(palette[0])); gr.addColorStop(.5,pc(palette[1])); gr.addColorStop(1,pc(palette[2]));
   return gr;
 }
 
@@ -452,6 +478,7 @@ function drawRadial(pos){
   const cx=W/2, cy=H/2, R=Math.min(W,H)*.18*(1+pulse*.12);
   const maxLen=Math.min(W,H)*.26;
   g.lineCap='round';
+  g.globalCompositeOperation='source-over';   // additive blending piles up to white; normal blending keeps the real colors
   const count=N*2;
   for(let i=0;i<count;i++){
     const idx = i<N? i : count-1-i;
@@ -460,7 +487,7 @@ function drawRadial(pos){
     const len = 4 + v*maxLen;
     const x0=cx+Math.cos(ang)*R, y0=cy+Math.sin(ang)*R;
     const x1=cx+Math.cos(ang)*(R+len), y1=cy+Math.sin(ang)*(R+len);
-    g.strokeStyle = withA(palette[idx%3], .55+.4*v);
+    g.strokeStyle = lit(palette[idx%3], v, .55+.4*v);
     g.lineWidth = Math.max(2, (Math.PI*2*R/count)*.55);
     g.shadowColor = palette[idx%3]; g.shadowBlur = 12*v;
     g.beginPath(); g.moveTo(x0,y0); g.lineTo(x1,y1); g.stroke();
@@ -489,12 +516,13 @@ function drawRadial(pos){
 
 function drawBars(pos){
   const n=N, gap=Math.max(2,W/n*.18), bw=(W*.86)/n-gap, x0=W*.07, base=H*.78, maxH=H*.55;
+  g.globalCompositeOperation='source-over';   // additive blending piles up to white; normal blending keeps the real colors
   for(let i=0;i<n;i++){
     const v=smooth[i], h=3+v*maxH, x=x0+i*(bw+gap);
-    g.fillStyle=grad(x,base-h,x,base+h*.4, .85);
+    g.fillStyle=grad(x,base-h,x,base+h*.4, .85, v);
     g.shadowColor=palette[i%3]; g.shadowBlur=14*v;
     g.fillRect(x,base-h,bw,h);
-    g.fillStyle=grad(x,base,x,base+h*.5,.22);
+    g.fillStyle=grad(x,base,x,base+h*.5,.22, v);
     g.fillRect(x,base+3,bw,h*.45);
   }
   g.shadowBlur=0;
@@ -513,7 +541,7 @@ function drawWaves(pos){
                     + Math.sin(f*Math.PI*9 - pos/500 + l*2)*amp*.12*smooth[(bi*2)%N];
       x?g.lineTo(x,y):g.moveTo(x,y);
     }
-    g.strokeStyle=grad(0,0,W,0,.7-l*.1); g.lineWidth=3-l*.35;
+    g.strokeStyle=grad(0,0,W,0,.7-l*.1,Math.min(1,level*2.4+pulse*.35)); g.lineWidth=3-l*.35;
     g.shadowColor=palette[l%3]; g.shadowBlur=18;
     g.stroke();
   }
@@ -538,7 +566,7 @@ function drawParticles(pos){
   for(let i=parts.length-1;i>=0;i--){
     const p=parts[i]; p.x+=p.vx; p.y+=p.vy; p.vx*=1.004; p.vy*=1.004; p.l-=0.011;
     if(p.l<=0||p.x<-50||p.x>W+50||p.y<-50||p.y>H+50){ parts.splice(i,1); continue; }
-    g.fillStyle=withA(palette[p.c],p.l*.9); g.beginPath(); g.arc(p.x,p.y,p.s*(0.4+p.l),0,7); g.fill();
+    g.fillStyle=lit(palette[p.c],(p.s-1.5)/4+.2,p.l*.9); g.beginPath(); g.arc(p.x,p.y,p.s*(0.4+p.l),0,7); g.fill();
   }
   const r=Math.min(W,H)*(.05+.05*pulse+.06*level);
   const gr=g.createRadialGradient(cx,cy,0,cx,cy,r*2); gr.addColorStop(0,withA(palette[0],.6)); gr.addColorStop(1,withA(palette[1],0));
@@ -555,7 +583,7 @@ function drawTunnel(pos){
       const x=cx+Math.cos(a)*rr, y=cy+Math.sin(a)*rr*.9;
       j?g.lineTo(x,y):g.moveTo(x,y);
     }
-    g.strokeStyle=withA(palette[k%3], Math.min(1,ph*1.6)*(1-ph*.35)*.9);
+    g.strokeStyle=lit(palette[k%3], Math.min(1,level*2.2+pulse*.4), Math.min(1,ph*1.6)*(1-ph*.35)*.9);
     g.lineWidth=1+ph*5*(.5+level*2);
     g.shadowColor=palette[k%3]; g.shadowBlur=10; g.stroke();
   }
@@ -565,7 +593,7 @@ function drawSpiral(pos){
   const cx=W/2, cy=H/2, n=520, sc=Math.min(W,H)*.45/Math.sqrt(n)*(1+pulse*.12);
   for(let i=1;i<n;i++){
     const a=i*2.399963+rot*Math.PI*4, r=Math.sqrt(i)*sc, v=smooth[i%N];
-    g.fillStyle=withA(palette[i%3],.35+.6*v);
+    g.fillStyle=lit(palette[i%3],v,.35+.6*v);
     g.beginPath(); g.arc(cx+Math.cos(a)*r, cy+Math.sin(a)*r, 1.5+v*7*(0.4+i/n), 0, 7); g.fill();
   }
 }
@@ -579,10 +607,10 @@ function drawKaleido(pos){
       const r=i/N*R*(1+pulse*.1), off=Math.sin(i*.35+pos/700)*(10+smooth[i]*70);
       i?g.lineTo(r,off):g.moveTo(r,off);
     }
-    g.strokeStyle=withA(palette[s%3],.75); g.lineWidth=2; g.shadowColor=palette[s%3]; g.shadowBlur=10; g.stroke();
+    g.strokeStyle=lit(palette[s%3],Math.min(1,level*2.4+pulse*.4),.75); g.lineWidth=2; g.shadowColor=palette[s%3]; g.shadowBlur=10; g.stroke();
     for(let i=2;i<N;i+=3){
       const r=i/N*R*(1+pulse*.1), off=Math.sin(i*.35+pos/700)*(10+smooth[i]*70);
-      g.fillStyle=withA(palette[(s+i)%3],.8); g.beginPath(); g.arc(r,off,2+smooth[i]*9,0,7); g.fill();
+      g.fillStyle=lit(palette[(s+i)%3],smooth[i]*1.6,.8); g.beginPath(); g.arc(r,off,2+smooth[i]*9,0,7); g.fill();
     }
     g.restore();
   }
@@ -598,7 +626,7 @@ function drawStars(pos){
     if(s.z<=.02){ Object.assign(s,newStar(false)); continue; }
     const nx=s.x/s.z*f+cx, ny=s.y/s.z*f+cy;
     if(nx<-100||nx>W+100||ny<-100||ny>H+100){ Object.assign(s,newStar(false)); continue; }
-    g.strokeStyle=withA(palette[s.c],Math.min(1,(1-s.z)*1.3+.1)); g.lineWidth=.6+(1-s.z)*3.2;
+    g.strokeStyle=lit(palette[s.c],Math.min(1,level*2+pulse*.4+(1-s.z)*.4),Math.min(1,(1-s.z)*1.3+.1)); g.lineWidth=.6+(1-s.z)*3.2;
     g.beginPath(); g.moveTo(px,py); g.lineTo(nx,ny); g.stroke();
   }
 }
@@ -608,7 +636,7 @@ function drawGrid(pos){
     const bi=Math.floor(Math.abs(c-cols/2)/(cols/2)*(N*.8));
     const wv=Math.sin(Math.hypot(c-cols/2,(r-rows/2)*1.6)*.7 - pos/380)*.5+.5;
     const v=smooth[bi]*(.45+.55*wv) + pulse*.15*wv;
-    g.fillStyle=withA(palette[Math.floor(c/cols*3)%3],.25+.7*v);
+    g.fillStyle=lit(palette[Math.floor(c/cols*3)%3],v,.25+.7*v);
     g.beginPath(); g.arc(c*cw+cw/2, y0+r*rh+rh/2, 1+v*Math.min(cw,rh)*.55, 0, 7); g.fill();
   }
 }
@@ -622,7 +650,7 @@ function drawLissa(pos){
       const y=cy+Math.sin(s[1]*t+pos/(900+k*250))*A*m;
       i?g.lineTo(x,y):g.moveTo(x,y);
     }
-    g.strokeStyle=withA(palette[k],.85); g.lineWidth=2.2; g.shadowColor=palette[k]; g.shadowBlur=16; g.stroke();
+    g.strokeStyle=lit(palette[k],Math.min(1,level*2.4+pulse*.4),.85); g.lineWidth=2.2; g.shadowColor=palette[k]; g.shadowBlur=16; g.stroke();
   });
   g.shadowBlur=0;
 }
@@ -641,7 +669,7 @@ function drawRipple(pos){
     const v=smooth[1+Math.min(N-2,Math.floor(d/1.4*N*.75))];
     const push=(wave*.9+core*kick*.45)*cell, ang=Math.atan2(dy,dx);
     const rad=1+v*cell*.5+core*kick*cell*.75+wave*cell*.7;
-    g.fillStyle=withA(palette[Math.floor(Math.min(.999,d/1.4)*3)], Math.min(1,.25+v*.6+core*kick*.5+wave*.6));
+    g.fillStyle=lit(palette[Math.floor(Math.min(.999,d/1.4)*3)], Math.min(1,v+core*kick*.7+wave*.8), Math.min(1,.25+v*.6+core*kick*.5+wave*.6));
     g.beginPath(); g.arc(px+Math.cos(ang)*push, py+Math.sin(ang)*push, rad, 0, 7); g.fill();
   }
 }
@@ -655,7 +683,7 @@ function drawSubRings(pos){
     const cnt=10+k*5, spin=rot*Math.PI*2*(k%2?1:-1)*(1+k*.15)*.8;
     for(let j=0;j<cnt;j++){
       const a=spin+j/cnt*Math.PI*2;
-      g.fillStyle=withA(palette[k%3],.3+.6*Math.min(1,v+w*.8+low));
+      g.fillStyle=lit(palette[k%3],Math.min(1,v+w*.8+low),.3+.6*Math.min(1,v+w*.8+low));
       g.beginPath(); g.arc(cx+Math.cos(a)*rr, cy+Math.sin(a)*rr, 1.4+v*7+w*5+low*7, 0, 7); g.fill();
     }
   }
@@ -670,11 +698,11 @@ function drawMatrix(pos){
     const gain=1+Math.max(0,(12-c))/12*.45;   // extra gain on the low-end columns
     const v=Math.min(1,smooth[bi]*gain);
     peaks[c]=Math.max(peaks[c]-.012,v);
-    const lit=Math.round(v*half), pk=Math.round(peaks[c]*half), x=x0+c*cw+cw/2;
+    const nLit=Math.round(v*half), pk=Math.round(peaks[c]*half), x=x0+c*cw+cw/2;
     for(let s=-1;s<=1;s+=2) for(let i=0;i<half;i++){
-      const on=i<lit, isPk=(i===pk-1&&pk>0);
+      const on=i<nLit, isPk=(i===pk-1&&pk>0);
       const col=palette[Math.min(2,Math.floor(i/half*3))];
-      g.fillStyle=withA(col, on?.9:isPk?.95:.07);
+      g.fillStyle = on ? lit(col,.3+.7*i/half,.92) : isPk ? lit(col,1,.98) : withA(col,.07);   // higher rows run hotter, like a VU meter
       g.beginPath(); g.arc(x, cy+s*(i+.5)*rh, rd*(on||isPk?1:.55)*(c<10?1.15:1), 0, 7); g.fill();
     }
   }
@@ -697,7 +725,7 @@ function drawWaterfall(pos){
     g.strokeStyle=withA(palette[r%3],(1-t*.8)*.35); g.lineWidth=1; g.stroke();
     for(let c=0;c<cols;c++){
       const x=cx+(c/(cols-1)-.5)*span, v=row[c], yy=y-v*H*.22*sc;
-      g.fillStyle=withA(palette[Math.floor(c/cols*3)%3],(1-t*.8)*(.3+.7*v));
+      g.fillStyle=lit(palette[Math.floor(c/cols*3)%3],v,(1-t*.8)*(.3+.7*v));
       g.beginPath(); g.arc(x,yy,(1.4+v*5.5)*sc,0,7); g.fill();
     }
   }
@@ -734,7 +762,7 @@ function drawLongTerrain(pos){
     const val=i===0?LH.bassAcc:LH.bass[i-1], hit=i===0?LH.hitAcc:LH.hit[i-1];
     const x=sx1-(i+f)*colW, h=2+val*sh;
     if(x<sx0) continue;
-    g.fillStyle=withA(hit?palette[1]:palette[0], hit?.95:.5);
+    g.fillStyle=lit(hit?palette[1]:palette[0], hit?1:val, hit?.95:.55);
     g.fillRect(x,sy-h,Math.max(1.5,colW*.8),h);
   }
   g.font='12px system-ui,sans-serif'; g.textBaseline='top'; g.fillStyle='rgba(210,214,224,.55)';
@@ -757,7 +785,7 @@ function drawLongTerrain(pos){
     if(i<24){
       for(let c=0;c<cols;c++){
         const x=cx+(c/(cols-1)-.5)*span, v=row[c], yy=y-v*H*.15*sc;
-        g.fillStyle=withA(palette[Math.floor(c/cols*3)%3],fade*(.3+.7*v));
+        g.fillStyle=lit(palette[Math.floor(c/cols*3)%3],v,fade*(.3+.7*v));
         g.beginPath(); g.arc(x,yy,(1.3+v*5)*sc,0,7); g.fill();
       }
     }
@@ -771,7 +799,7 @@ function drawBeatStrip(rows,f,now){
     const val=i===0?LH.bassAcc:LH.bass[i-1], hit=i===0?LH.hitAcc:LH.hit[i-1];
     const x=sx1-(i+f)*colW, h=2+val*sh;
     if(x<sx0) continue;
-    g.fillStyle=withA(hit?palette[1]:palette[0], hit?.95:.5);
+    g.fillStyle=lit(hit?palette[1]:palette[0], hit?1:val, hit?.95:.55);
     g.fillRect(x,sy-h,Math.max(1.5,colW*.8),h);
   }
   g.font='12px system-ui,sans-serif'; g.textBaseline='top'; g.fillStyle='rgba(210,214,224,.55)';
@@ -795,12 +823,12 @@ function drawSilk(pos){
     const a=raw[Math.max(0,i-1)], b=raw[i], d=raw[Math.min(n-1,i+1)];
     const tv=k=>.2*a[k]+.6*b[k]+.2*d[k];
     const hit=i===0?LH.hitAcc:LH.hit[i-1], fade=1-t*.7;
-    let minY=1e9;
+    let minY=1e9, rp=0;
     for(let c=0;c<cols;c++){
       const v=.5*tv(c)+.25*tv(Math.max(0,c-1))+.25*tv(Math.min(cols-1,c+1));
       const x=cx+(c/(cols-1)-.5)*span + Math.sin(now/1700+t*4+c*.13)*W*.006*(.3+t);
       const yy=y - v*H*.15*sc + Math.sin(now/950+c*.22+t*7)*(1.5+level*5)*sc;
-      pts[c]={x,y:yy}; if(yy<minY) minY=yy;
+      pts[c]={x,y:yy}; if(yy<minY) minY=yy; if(v>rp) rp=v;
     }
     const trace=()=>{
       g.moveTo(pts[0].x,pts[0].y);
@@ -810,14 +838,15 @@ function drawSilk(pos){
     g.globalCompositeOperation='source-over';
     g.beginPath(); trace(); g.lineTo(pts[cols-1].x,floorY); g.lineTo(pts[0].x,floorY); g.closePath();
     const hg=g.createLinearGradient(pts[0].x,0,pts[cols-1].x,0);
-    hg.addColorStop(0,withA(palette[0],1)); hg.addColorStop(.5,withA(palette[1],1)); hg.addColorStop(1,withA(palette[2],1));
+    const sv=Math.min(1,rp*1.7+(hit?.3:0));   // taller folds (louder moments) are brighter
+    hg.addColorStop(0,lit(palette[0],sv,1)); hg.addColorStop(.5,lit(palette[1],sv,1)); hg.addColorStop(1,lit(palette[2],sv,1));
     g.fillStyle=hg; g.fill();
     const vg=g.createLinearGradient(0,minY,0,floorY);
     vg.addColorStop(0,'rgba(7,7,10,'+Math.min(.9,.1+t*.55)+')'); vg.addColorStop(.35,'rgba(7,7,10,'+Math.min(.95,.55+t*.3)+')'); vg.addColorStop(1,'rgba(7,7,10,.97)');
     g.fillStyle=vg; g.fill();
     g.globalCompositeOperation='lighter';
     g.beginPath(); trace();
-    g.strokeStyle=withA(hit?palette[1]:palette[(i>>2)%3], hit?.7*fade+.1:.09*fade);   // fold edges stay faint; only beat folds glow
+    g.strokeStyle=lit(hit?palette[1]:palette[(i>>2)%3], hit?1:sv, hit?.7*fade+.1:.09*fade);   // fold edges stay faint; only beat folds glow
     g.lineWidth=hit?1.8:.8; g.stroke();
   }
 }
@@ -883,16 +912,19 @@ function drawStudio(pos){
     // waveform: bright where the playhead has already been, dim for the previous pass
     const col = L.master ? 'rgb(226,230,240)' : palette[l%3];
     for(let pass=0;pass<2;pass++){
-      g.fillStyle=withA(col, pass? (L.master?.85:.9) : .28);
-      const from=pass?0:slot+1, to=pass?slot:slots-1, d=SD.data[l];
-      for(let i=from;i<=to;i++){ const v=d[i]; if(v<=0) continue; const hh=Math.max(.6,v*amp); g.fillRect(px0+i*colW,cy-hh,colW+.6,hh*2); }
+      const from=pass?0:slot+1, to=pass?slot:slots-1, d=SD.data[l], al=pass?(L.master?.85:.92):.3;
+      for(let bk=0;bk<3;bk++){      // quiet / medium / peak: louder columns are brighter, peaks go white-hot
+        const lo=[0,.4,.75][bk], hi=[.4,.75,2][bk];
+        g.fillStyle=lit(col,[.25,.6,1][bk],al);
+        for(let i=from;i<=to;i++){ const v=d[i]; if(v<=0||v<lo||v>=hi) continue; const hh=Math.max(.6,v*amp); g.fillRect(px0+i*colW,cy-hh,colW+.6,hh*2); }
+      }
     }
     // header: name, meter with peak hold, dB readout
     const v=SD.vals[l], pk=SD.peak[l], mx0=18, mw=Lw-84;
     g.font='600 11px system-ui,sans-serif'; g.fillStyle='#cbd0da'; g.textAlign='left'; g.fillText(L.n,mx0,y+h*.32);
     g.fillStyle=L.master?'rgb(226,230,240)':palette[l%3]; g.fillRect(10,y,3,h);
     g.fillStyle='#0b0d11'; g.fillRect(mx0,y+h*.58,mw,6);
-    g.fillStyle=withA(col,.95); g.fillRect(mx0,y+h*.58,mw*v,6);
+    g.fillStyle=lit(col,v,.95); g.fillRect(mx0,y+h*.58,mw*v,6);
     g.fillStyle='#fff'; g.fillRect(mx0+mw*pk-1,y+h*.58-1,2,8);
     g.font='11px ui-monospace,Menlo,Consolas,monospace'; g.textAlign='right'; g.fillStyle=pk>.97?'#f87171':'#9aa1ad';
     g.fillText(v>.01?((v-1)*54).toFixed(1):'-inf',10+Lw-8,y+h*.62);
@@ -965,6 +997,7 @@ function openMenu(kind){
   });
 }
 $('styleBtn').onclick=()=>openMenu('style'); $('themeBtn').onclick=()=>openMenu('theme');
+$('glowBtn').onclick=()=>{ GLOW=!GLOW; $('glowBtn').classList.toggle('on',GLOW); LS.set('sv_glow',GLOW?'1':'0'); };
 function setSpanLabel(){ $('spanBtn').textContent='Span: '+(SPANS[LH.spanIdx]>=60?(SPANS[LH.spanIdx]/60)+' min':SPANS[LH.spanIdx]+'s'); }
 $('spanBtn').onclick=()=>{ LH.spanIdx=(LH.spanIdx+1)%SPANS.length; clearLong(); clearStudio(); setSpanLabel(); LS.set('sv_span',String(LH.spanIdx)); };
 $('auto').onclick=()=>{ autoCycle=!autoCycle; $('auto').classList.toggle('on',autoCycle); lastSwitch=performance.now(); };
@@ -1144,6 +1177,7 @@ $('dq').oninput=e=>{ clearTimeout(dSearchT); const q=e.target.value.trim(); dSea
   offsetMs = Number(LS.get('sv_offset')||0); $('off').value=offsetMs; $('offv').textContent=(offsetMs>0?'+':'')+offsetMs+' ms';
   trimDb = Number(LS.get('sv_trim')||0); $('trim').value=trimDb; $('trimv').textContent=(trimDb>0?'+':'')+trimDb+' dB';
   LH.spanIdx = Math.max(0,Math.min(SPANS.length-1,Number(LS.get('sv_span')||1))); setSpanLabel();
+  GLOW = LS.get('sv_glow')!=='0'; $('glowBtn').classList.toggle('on',GLOW);
   seedFromId('demo');
   setStyle(Number(LS.get('sv_style')||0)); setTheme(Number(LS.get('sv_theme')||0));
   await handleCallback();
